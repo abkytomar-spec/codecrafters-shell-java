@@ -27,12 +27,30 @@ public class Main {
 
     // ─── MAIN LOOP ────────────────────────────────────────────────────────────
 
+    private static boolean rawMode = false;
+
     public static void main(String[] args) throws Exception {
+        rawMode = enableRawMode();
+        if (rawMode) mainLoopRaw(); else mainLoopLine();
+    }
+
+    private static boolean enableRawMode() {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", "stty raw -echo </dev/tty"});
+            return p.waitFor() == 0;
+        } catch (Exception e) { return false; }
+    }
+
+    private static void disableRawMode() {
+        try { Runtime.getRuntime().exec(new String[]{"sh", "-c", "stty sane </dev/tty"}).waitFor(); }
+        catch (Exception ignored) {}
+    }
+
+    private static void mainLoopLine() throws Exception {
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
         while (true) {
             reapCompletedJobs(true);
-            System.out.print("$ ");
-            System.out.flush();
+            System.out.print("$ "); System.out.flush();
             String input = reader.readLine();
             if (input == null) break;
             input = input.trim();
@@ -40,6 +58,143 @@ public class Main {
             executeInput(input);
         }
     }
+
+    private static void mainLoopRaw() throws Exception {
+        StringBuilder line = new StringBuilder();
+        try {
+            while (true) {
+                reapCompletedJobs(true);
+                System.out.print("$ "); System.out.flush();
+                while (true) {
+                    int b = System.in.read();
+                    if (b == -1) return;
+                    if (b == '\r' || b == '\n') {
+                        System.out.print("\r\n"); System.out.flush(); break;
+                    } else if (b == 127 || b == 8) {
+                        if (line.length() > 0) {
+                            line.deleteCharAt(line.length() - 1);
+                            System.out.print("\b \b"); System.out.flush();
+                        }
+                    } else if (b == 9) {
+                        handleTabCompletion(line);
+                    } else if (b == 3) {
+                        System.out.print("^C\r\n"); System.out.flush();
+                        line.setLength(0); break;
+                    } else if (b == 4 && line.length() == 0) {
+                        return;
+                    } else if (b >= 32) {
+                        line.append((char) b); System.out.write(b); System.out.flush();
+                    }
+                }
+                String input = line.toString().trim();
+                line.setLength(0);
+                if (!input.isEmpty()) executeInput(input);
+            }
+        } finally { disableRawMode(); }
+    }
+
+    // ─── TAB COMPLETION ───────────────────────────────────────────────────────
+
+    private static void handleTabCompletion(StringBuilder line) throws IOException {
+        String text = line.toString();
+        List<String> tokens = simpleTokenizeForCompletion(text);
+        boolean isCommand = tokens.isEmpty() || (!text.endsWith(" ") && tokens.size() == 1);
+        String prefix = isCommand
+            ? (tokens.isEmpty() ? "" : tokens.get(0))
+            : (text.endsWith(" ") ? "" : tokens.get(tokens.size() - 1));
+        List<String> completions = isCommand ? getCommandCompletions(prefix) : getFileCompletions(prefix);
+        applyCompletion(line, prefix, completions, text);
+    }
+
+    private static void applyCompletion(StringBuilder line, String prefix,
+                                        List<String> completions, String originalText) throws IOException {
+        if (completions.isEmpty()) {
+            System.out.write(7); System.out.flush();
+        } else if (completions.size() == 1) {
+            String toAppend = completions.get(0).substring(prefix.length()) + " ";
+            System.out.print(toAppend); System.out.flush();
+            line.append(toAppend);
+        } else {
+            String common = longestCommonPrefix(completions);
+            if (common.length() > prefix.length()) {
+                String toAppend = common.substring(prefix.length());
+                System.out.print(toAppend); System.out.flush();
+                line.append(toAppend);
+            } else {
+                System.out.print("\r\n");
+                System.out.print(String.join("  ", completions));
+                System.out.print("\r\n$ " + originalText);
+                System.out.flush();
+            }
+        }
+    }
+
+    private static List<String> getCommandCompletions(String prefix) {
+        List<String> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String b : BUILTINS) {
+            if (b.startsWith(prefix) && seen.add(b)) result.add(b);
+        }
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv != null) {
+            for (String dir : pathEnv.split(":")) {
+                File d = new File(dir);
+                if (!d.isDirectory()) continue;
+                File[] files = d.listFiles();
+                if (files == null) continue;
+                for (File f : files) {
+                    if (f.canExecute() && !f.isDirectory()
+                        && f.getName().startsWith(prefix) && seen.add(f.getName()))
+                        result.add(f.getName());
+                }
+            }
+        }
+        Collections.sort(result);
+        return result;
+    }
+
+    private static List<String> getFileCompletions(String prefix) {
+        List<String> result = new ArrayList<>();
+        int lastSlash = prefix.lastIndexOf('/');
+        String dirPart = lastSlash >= 0 ? prefix.substring(0, lastSlash + 1) : "";
+        String namePfx = lastSlash >= 0 ? prefix.substring(lastSlash + 1) : prefix;
+        File dir = dirPart.isEmpty() ? currentDirectory
+            : (dirPart.startsWith("/") ? new File(dirPart) : new File(currentDirectory, dirPart));
+        if (dir.isDirectory()) {
+            File[] files = dir.listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (f.getName().startsWith(namePfx))
+                        result.add(dirPart + f.getName() + (f.isDirectory() ? "/" : ""));
+                }
+            }
+        }
+        Collections.sort(result);
+        return result;
+    }
+
+    private static String longestCommonPrefix(List<String> strs) {
+        if (strs.isEmpty()) return "";
+        String pfx = strs.get(0);
+        for (String s : strs) { while (!s.startsWith(pfx)) pfx = pfx.substring(0, pfx.length()-1); }
+        return pfx;
+    }
+
+    private static List<String> simpleTokenizeForCompletion(String text) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        boolean inS = false, inD = false;
+        for (char c : text.toCharArray()) {
+            if (c == '\'' && !inD) inS = !inS;
+            else if (c == '"' && !inS) inD = !inD;
+            else if (c == ' ' && !inS && !inD) {
+                if (cur.length() > 0) { parts.add(cur.toString()); cur.setLength(0); }
+            } else cur.append(c);
+        }
+        if (cur.length() > 0) parts.add(cur.toString());
+        return parts;
+    }
+
 
     // ─── COMMAND DISPATCH ─────────────────────────────────────────────────────
 
