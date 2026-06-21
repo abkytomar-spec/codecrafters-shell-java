@@ -36,7 +36,7 @@ public class Main {
 
     private static boolean enableRawMode() {
         try {
-            Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", "stty raw -echo </dev/tty"});
+            Process p = Runtime.getRuntime().exec(new String[]{"sh", "-c", "stty -icanon -echo min 1 time 0 </dev/tty"});
             return p.waitFor() == 0;
         } catch (Exception e) { return false; }
     }
@@ -69,7 +69,7 @@ public class Main {
                     int b = System.in.read();
                     if (b == -1) return;
                     if (b == '\r' || b == '\n') {
-                        System.out.print("\r\n"); System.out.flush(); break;
+                        System.out.println(); System.out.flush(); break;
                     } else if (b == 127 || b == 8) {
                         if (line.length() > 0) {
                             line.deleteCharAt(line.length() - 1);
@@ -78,7 +78,7 @@ public class Main {
                     } else if (b == 9) {
                         handleTabCompletion(line);
                     } else if (b == 3) {
-                        System.out.print("^C\r\n"); System.out.flush();
+                        System.out.println("^C"); System.out.flush();
                         line.setLength(0); break;
                     } else if (b == 4 && line.length() == 0) {
                         return;
@@ -121,9 +121,9 @@ public class Main {
                 System.out.print(toAppend); System.out.flush();
                 line.append(toAppend);
             } else {
-                System.out.print("\r\n");
-                System.out.print(String.join("  ", completions));
-                System.out.print("\r\n$ " + originalText);
+                System.out.println();
+                System.out.println(String.join("  ", completions));
+                System.out.print("$ " + originalText);
                 System.out.flush();
             }
         }
