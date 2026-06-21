@@ -28,6 +28,7 @@ public class Main {
     // ─── MAIN LOOP ────────────────────────────────────────────────────────────
 
     private static boolean rawMode = false;
+    private static boolean lastWasTab = false;
 
     public static void main(String[] args) throws Exception {
         rawMode = enableRawMode();
@@ -71,18 +72,22 @@ public class Main {
                     if (b == '\r' || b == '\n') {
                         System.out.println(); System.out.flush(); break;
                     } else if (b == 127 || b == 8) {
+                        lastWasTab = false;
                         if (line.length() > 0) {
                             line.deleteCharAt(line.length() - 1);
                             System.out.print("\b \b"); System.out.flush();
                         }
                     } else if (b == 9) {
-                        handleTabCompletion(line);
+                        handleTabCompletion(line, lastWasTab);
+                        lastWasTab = true;
+                        continue;
                     } else if (b == 3) {
                         System.out.println("^C"); System.out.flush();
                         line.setLength(0); break;
                     } else if (b == 4 && line.length() == 0) {
                         return;
                     } else if (b >= 32) {
+                        lastWasTab = false;
                         line.append((char) b); System.out.write(b); System.out.flush();
                     }
                 }
@@ -95,7 +100,7 @@ public class Main {
 
     // ─── TAB COMPLETION ───────────────────────────────────────────────────────
 
-    private static void handleTabCompletion(StringBuilder line) throws IOException {
+    private static void handleTabCompletion(StringBuilder line, boolean prevWasTab) throws IOException {
         String text = line.toString();
         List<String> tokens = simpleTokenizeForCompletion(text);
         boolean isCommand = tokens.isEmpty() || (!text.endsWith(" ") && tokens.size() == 1);
@@ -103,11 +108,12 @@ public class Main {
             ? (tokens.isEmpty() ? "" : tokens.get(0))
             : (text.endsWith(" ") ? "" : tokens.get(tokens.size() - 1));
         List<String> completions = isCommand ? getCommandCompletions(prefix) : getFileCompletions(prefix);
-        applyCompletion(line, prefix, completions, text);
+        applyCompletion(line, prefix, completions, text, prevWasTab);
     }
 
     private static void applyCompletion(StringBuilder line, String prefix,
-                                        List<String> completions, String originalText) throws IOException {
+                                        List<String> completions, String originalText,
+                                        boolean prevWasTab) throws IOException {
         if (completions.isEmpty()) {
             System.out.write(7); System.out.flush();
         } else if (completions.size() == 1) {
@@ -117,14 +123,22 @@ public class Main {
         } else {
             String common = longestCommonPrefix(completions);
             if (common.length() > prefix.length()) {
+                // Extend to common prefix
                 String toAppend = common.substring(prefix.length());
                 System.out.print(toAppend); System.out.flush();
                 line.append(toAppend);
             } else {
-                System.out.println();
-                System.out.println(String.join("  ", completions));
-                System.out.print("$ " + originalText);
-                System.out.flush();
+                // Multiple completions with no unique extension
+                if (!prevWasTab) {
+                    // First TAB: ring bell
+                    System.out.write(7); System.out.flush();
+                } else {
+                    // Second TAB: show all completions
+                    System.out.println();
+                    System.out.println(String.join("  ", completions));
+                    System.out.print("$ " + originalText);
+                    System.out.flush();
+                }
             }
         }
     }
